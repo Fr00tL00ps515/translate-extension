@@ -1,198 +1,89 @@
-import json
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Response, status
+from fastapi import FastAPI, HTTPException, Path as PathParam, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy import create_engine, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "app.db"
-TABLES_META_PATH = BASE_DIR / "tables_number.txt"
-GENERAL_TABLE = "GeneralTable"
-PAGE_WORD_LIMIT = 50
-DEFAULT_TABLE_NUMBERS = {"number_of_pages": 0, "number_of_words": 0}
+DB_PATH = Path(__file__).parent / "app.db"
+PAGE_SIZE = 50
+
 
 app = FastAPI(title="Translate Extension API")
-engine = create_engine(f"sqlite:///{DB_PATH}", echo=False)
-
-
-class Word(BaseModel):
-    english: str
-    russian: str
-
-
-def save_table_numbers(table_numbers: dict[str, int]) -> None:
-    with TABLES_META_PATH.open("w", encoding="utf-8") as file:
-        json.dump(table_numbers, file)
-
-
-def load_table_numbers() -> dict[str, int]:
-    if not TABLES_META_PATH.exists():
-        save_table_numbers(DEFAULT_TABLE_NUMBERS.copy())
-
-    try:
-        with TABLES_META_PATH.open("r", encoding="utf-8") as file:
-            loaded_data = json.load(file)
-    except (json.JSONDecodeError, OSError):
-        save_table_numbers(DEFAULT_TABLE_NUMBERS.copy())
-        return DEFAULT_TABLE_NUMBERS.copy()
-
-    if not isinstance(loaded_data, dict):
-        save_table_numbers(DEFAULT_TABLE_NUMBERS.copy())
-        return DEFAULT_TABLE_NUMBERS.copy()
-
-    normalized = DEFAULT_TABLE_NUMBERS.copy()
-    for key, value in loaded_data.items():
-        if key in normalized and isinstance(value, int):
-            normalized[key] = value
-
-    save_table_numbers(normalized)
-    return normalized
-
-
-# Table with all saved words
-def ensure_general_table() -> None:
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                f'CREATE TABLE IF NOT EXISTS "{GENERAL_TABLE}" '
-                "(English TEXT PRIMARY KEY, Russian TEXT)"
-            )
-        )
-
-
-def ensure_page_table(page_index: int) -> str:
-    table_name = f"Table{page_index}"
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                f'CREATE TABLE IF NOT EXISTS "{table_name}" '
-                "(WordIndex INTEGER, English TEXT, Russian TEXT)"
-            )
-        )
-    return table_name
-
-
-ensure_general_table()
-table_numbers = load_table_numbers()
-
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+engine = create_engine(f"sqlite:///{DB_PATH}", echo=False)
 
-@app.post("/")
-def add_word(
-    word: Word | None = None,
-    english: str | None = None,
-    russian: str | None = None,
-):
-    if word is None:
-        if english is None or russian is None:
-            raise HTTPException(
-                status_code=400,
-                detail="Provide a word payload or both english and russian values.",
-            )
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Word(Base):
+    __tablename__ = "words"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    english: Mapped[str] = mapped_column(unique=True)
+    russian: Mapped[str] = mapped_column(unique=False)
+
+
+Base.metadata.create_all(engine)
+
+
+class WordOut(BaseModel):
+    word_index: int
+    english: str
+    russian: str
+
+
+class PagesOut(BaseModel):
+    number_of_pages: int
+
+
+def to_out(rows) -> list[WordOut]:
+    return [WordOut(word_index=r.id, english=r.english, russian=r.russian) for r in rows]
+
+
+@app.post("/", status_code=status.HTTP_201_CREATED, response_model=WordOut)
+def post_word(english: Annotated[str, Query(min_length=1)], russian: Annotated[str, Query(min_length=1)]):
+    english, russian = english.strip(), russian.strip()
+    with Session(engine) as session:
         word = Word(english=english, russian=russian)
-
-    word.english = word.english.strip()
-    word.russian = word.russian.strip()
-
-    if not word.english or not word.russian:
-        raise HTTPException(status_code=400, detail="English and Russian values cannot be empty.")
-
-    table_numbers = load_table_numbers()
-
-    if table_numbers["number_of_pages"] == 0 or table_numbers["number_of_words"] >= PAGE_WORD_LIMIT:
-        current_page_index = table_numbers["number_of_pages"]
-        table_name = ensure_page_table(current_page_index)
-        table_numbers["number_of_pages"] += 1
-        table_numbers["number_of_words"] = 0
-    else:
-        current_page_index = table_numbers["number_of_pages"] - 1
-        table_name = ensure_page_table(current_page_index)
-
-    try:
-        with engine.begin() as connection:
-            connection.execute(
-                text(f'INSERT INTO "{GENERAL_TABLE}" (English, Russian) VALUES (:english, :russian)'),
-                {"english": word.english, "russian": word.russian},
-            )
-    except SQLAlchemyError as exc:
-        raise HTTPException(status_code=400, detail="Word already exists in the database.") from exc
-
-    try:
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    f'INSERT INTO "{table_name}" (WordIndex, English, Russian) '
-                    "VALUES (:word_index, :english, :russian)"
-                ),
-                {
-                    "word_index": table_numbers["number_of_words"] + 1,
-                    "english": word.english,
-                    "russian": word.russian,
-                },
-            )
-    except SQLAlchemyError as exc:
-        raise HTTPException(status_code=500, detail="Failed to save word to page table.") from exc
-
-    table_numbers["number_of_words"] += 1
-    save_table_numbers(table_numbers)
-
-   
-
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+        session.add(word)
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Word already exists")
+        return WordOut(word_index=word.id, english=word.english, russian=word.russian)
 
 
-@app.get("/page/{page_index}")
-def get_page(page_index: int):
-    table_name = f"Table{page_index}"
-
-    try:
-        with engine.begin() as connection:
-            rows = connection.execute(
-                text(f'SELECT WordIndex, English, Russian FROM "{table_name}" ORDER BY WordIndex'),
-            ).mappings().all()
-    except SQLAlchemyError as exc:
-        raise HTTPException(status_code=404, detail=f"Page {page_index} not found.") from exc
-
-    return [
-        {
-            "word_index": row["WordIndex"],
-            "english": row["English"],
-            "russian": row["Russian"],
-        }
-        for row in rows
-    ]
-
-@app.get("/all")
+@app.get("/all", response_model=list[WordOut])
 def get_all_words():
-    table_numbers = load_table_numbers()
-    res = []
-    try:
-        with engine.begin() as connection:
-            for page in range(table_numbers['number_of_pages']):
-                table_name = f"Table{page}"
-                rows = connection.execute(
-                                text(f'SELECT WordIndex, English, Russian FROM "{table_name}" ORDER BY WordIndex'),
-                            ).all()
-                for row in rows:
-                    res.append({"word_index" : row[0], "english" : row[1], "russian" : row[2]})
-
-    except SQLAlchemyError as exc:
-        raise HTTPException(status_code=404, detail="Something went wrong") from exc
-
-    return res
+    with Session(engine) as session:
+        return to_out(session.scalars(select(Word).order_by(Word.id)).all())
 
 
-@app.get("/number-of-pages")
+@app.get("/number-of-pages", response_model=PagesOut)
 def get_number_of_pages():
-    return {"number_of_pages" : table_numbers['number_of_pages']}
+    with Session(engine) as session:
+        count = session.scalar(select(func.count()).select_from(Word)) or 0
+    return PagesOut(number_of_pages=(count + PAGE_SIZE - 1) // PAGE_SIZE)
+
+
+@app.get("/page/{page_index}", response_model=list[WordOut])
+def get_page(page_index: Annotated[int, PathParam(ge=0)]):
+    with Session(engine) as session:
+        stmt = select(Word).order_by(Word.id).offset(page_index * PAGE_SIZE).limit(PAGE_SIZE)
+        words = session.scalars(stmt).all()
+    if not words:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Page not found")
+    return to_out(words)
