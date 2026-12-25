@@ -1,7 +1,8 @@
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Path as PathParam, Query, status
+from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import create_engine, func, select
@@ -55,6 +56,8 @@ def to_out(rows) -> list[WordOut]:
 @app.post("/", status_code=status.HTTP_201_CREATED, response_model=WordOut)
 def post_word(english: Annotated[str, Query(min_length=1)], russian: Annotated[str, Query(min_length=1)]):
     english, russian = english.strip(), russian.strip()
+    if not english or not russian:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Words must not be blank")
     with Session(engine) as session:
         word = Word(english=english, russian=russian)
         session.add(word)

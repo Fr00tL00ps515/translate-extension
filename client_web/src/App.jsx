@@ -2,7 +2,7 @@ import { useState } from "react";
 import { AllWords } from "./components/AllWords.jsx";
 import { SinglePage } from "./components/SinglePage.jsx";
 
-const SERVERURL = "http://localhost:8000";
+const SERVERURL = import.meta.env.VITE_SERVER_URL ?? "http://localhost:8000";
 
 const ALLWORDS = "allWords";
 const SINGLEPAGE = "singlePage";

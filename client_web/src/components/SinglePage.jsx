@@ -1,44 +1,54 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import styles from "./SinglePage.module.css";
 
 export function SinglePage({ serverURL }) {
   const [numberOfPages, setNumberOfPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
-  const ref = useRef([]);
+  const [pages, setPages] = useState([]);
 
   useEffect(() => {
-    async function fetchNumberOfPages() {
+    let cancelled = false;
+
+    async function fetchPages() {
       try {
         setIsLoading(true);
-        ref.current = [];
+        setPages([]);
+        setCurrentPage(0);
         const response = await fetch(serverURL + "/number-of-pages");
         if (!response.ok) {
-          console.log("Request failed");
+          console.log("Request failed:", response.status);
+          return;
         }
         const data = await response.json();
         const totalPages = data.number_of_pages || 0;
+        if (cancelled) return;
         setNumberOfPages(totalPages);
 
         for (let i = 0; i < totalPages; i++) {
           const pageRes = await fetch(serverURL + "/page/" + i);
           if (!pageRes.ok) {
-            console.log("Request failed");
+            console.log("Request failed:", pageRes.status);
             break;
           }
           const pageData = await pageRes.json();
-          ref.current.push(pageData);
+          if (cancelled) return;
+          setPages((prev) => [...prev, Array.isArray(pageData) ? pageData : []]);
         }
       } catch (err) {
         console.log(err.message);
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     }
-    fetchNumberOfPages();
+    fetchPages();
+
+    return () => {
+      cancelled = true;
+    };
   }, [serverURL]);
 
-  const currentWords = ref.current[currentPage] || [];
+  const currentWords = pages[currentPage] || [];
 
   const handlePrev = () => {
     if (numberOfPages > 0) {

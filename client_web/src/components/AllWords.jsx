@@ -9,10 +9,11 @@ export function AllWords({ serverURL }) {
       try {
         const response = await fetch(serverURL + "/all");
         if (!response.ok) {
-          console.log("Request failed");
+          console.log("Request failed:", response.status);
+          return;
         }
         const data = await response.json();
-        setWords(data);
+        setWords(Array.isArray(data) ? data : []);
       } catch (err) {
         console.log(err.message);
       }
