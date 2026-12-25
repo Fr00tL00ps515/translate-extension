@@ -1,4 +1,4 @@
-const SERVER_URL = "http://localhost:8000/";
+const SERVER_URL = "https://fr00tl00ps.pythonanywhere.com/";
 
 function createExportButton() {
   if (document.getElementById("custom-export-btn")) return;
